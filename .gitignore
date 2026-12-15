@@ -1,0 +1,12 @@
+/target/
+/tmp/
+/dist/
+/cache/
+*.apk
+*.img
+*.dll
+*.zip
+*.log
+*.avd/
+phone-android.txt
+*.old
