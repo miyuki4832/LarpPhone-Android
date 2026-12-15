@@ -616,9 +616,17 @@ mod tests {
             let queue: ID3D12CommandQueue = device
                 .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() })
                 .unwrap();
-            phone_screen::open_app(phone_screen::PhoneApp::Bing);
-            // A red web frame (BGRA), sent once the app is open.
-            phone_screen::submit_frame(2, 2, &[0x10, 0x20, 0xF0, 0xFF].repeat(4));
+            let fixture = std::env::var_os("PHONE_TEST_PIXELS_DIR").map(std::path::PathBuf::from);
+            let live = fixture.as_ref().map(|dir| std::fs::read(dir.join("launcher.bgra")).unwrap());
+            if let Some(pixels) = &live {
+                assert_eq!(pixels.len(), 432*768*4);
+                phone_screen::open_app(phone_screen::PhoneApp::Android);
+                phone_screen::set_cursor_norm(0.5, 0.5, false);
+                phone_screen::submit_frame(432, 768, pixels);
+            } else {
+                phone_screen::open_app(phone_screen::PhoneApp::Bing);
+                phone_screen::submit_frame(2, 2, &[0x10, 0x20, 0xF0, 0xFF].repeat(4));
+            }
             // Past the opening splash, so the frame itself is drawn.
             std::thread::sleep(std::time::Duration::from_millis(900));
 
@@ -626,14 +634,14 @@ mod tests {
                 if use_enhanced && !enhanced {
                     continue;
                 }
-                let (w, h) = (864u32, 1536u32);
+                let (w, h) = if live.is_some() { (512u32, 1024u32) } else { (864, 1536) };
                 let desc = D3D12_RESOURCE_DESC {
                     Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
                     Width: w as u64,
                     Height: h,
                     DepthOrArraySize: 1,
                     MipLevels: 1,
-                    Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                    Format: if live.is_some() { DXGI_FORMAT_R8G8B8A8_UNORM_SRGB } else { DXGI_FORMAT_R8G8B8A8_UNORM },
                     SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
                     Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
                     ..Default::default()
@@ -741,10 +749,22 @@ mod tests {
                 let at = |x: u32, y: u32| &bytes[(y * pitch + x * 4) as usize..][..4];
                 let centre = at(w / 2, h / 3);
                 println!("enhanced={use_enhanced}: pixel {:?}, corner {:?}", centre, at(2, 2));
-                // RGBA target: the frame's red, not the splash.
-                assert!(centre[0] > 200 && centre[1] < 60 && centre[2] < 60, "the phone screen does not show the frame");
                 let strip = crate::controls::height(h);
-                assert_eq!(at(1,strip-1), &[240,32,16,255]);
+                if let (Some(pixels),Some(dir)) = (&live,&fixture) {
+                    assert_eq!(strip, 944);
+                    for y in 0..strip {
+                        for x in 0..w {
+                            let index = (((y*768/strip)*432+x*432/w)*4) as usize;
+                            let expected=[pixels[index+2],pixels[index+1],pixels[index],255];
+                            assert_eq!(at(x,y),expected,"live RGB pixel ({x},{y})");
+                        }
+                    }
+                    assert_eq!(pitch, w*4);
+                    std::fs::write(dir.join("phone-readback.rgba"),bytes).unwrap();
+                } else {
+                    assert!(centre[0] > 200 && centre[1] < 60 && centre[2] < 60, "the phone screen does not show the frame");
+                    assert_eq!(at(1,strip-1), &[240,32,16,255]);
+                }
                 for x in [w/6,w/2,5*w/6] {
                     let y=(strip+h)/2;
                     let [b,g,r,a]=crate::controls::pixel(x,y-strip,w,h-strip,None);

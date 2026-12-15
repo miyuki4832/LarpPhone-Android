@@ -1,4 +1,4 @@
-# LarpPhone Android 0.2.0
+# LarpPhone Android 0.2.1
 
 把本地 Android 11 的画面和触控接到 LarpCity 的原版游戏手机里。手机模型、桌面和图标选择沿用游戏界面，Android 和 APK 在电脑上的无窗口模拟器进程里运行。实验版，适用于 Windows x64 单机环境。
 
@@ -10,6 +10,10 @@
 | Android 11 | 专用虚拟设备的完整桌面。向上拖动打开应用列表，点击图标运行已安装的 APK |
 
 **兼容性** 测试设备使用 Google APIs Android 11 x86_64 r16，支持 ARM 转译。桌面、打开应用列表、点击系统时钟、返回桌面都通过了实机模拟器测试。网易云音乐 9.6.43 官方 32 位和 64 位 APK 可以安装，启动时均在 MyJni.load 报 UnsatisfiedLinkError 并退出。请优先用网页入口。网页的播放权限、登录和地区限制由服务提供方决定。
+
+### 0.2.1 画面修复
+
+修复 Windows 上 Android 画面逐渐错位、偏绿、上下循环的问题。插件使用 ADB 的二进制输出模式接收屏幕数据，并检查每帧的长度、尺寸、行宽和像素格式。检测到帧头异常或数据中断时会回退到单帧截图。升级只需退出游戏后替换手机 DLL，可保留 0.2.0 的 ROM 和手机配置。
 
 ## 手机操作
 
@@ -83,6 +87,8 @@ cargo test --locked --release --lib -- --include-ignored --skip live_android_mus
 $env:PHONE_EDIT_TEST='1'
 cargo test --locked --release --lib live_android_home -- --ignored --nocapture
 Remove-Item Env:PHONE_EDIT_TEST
+# 用静态安卓桌面检查连续传输的颜色和位置，重复两次上滑和返回
+cargo test --locked --release --lib live_android_rgb_alignment -- --ignored --nocapture
 # 单独诊断真实网易云 APK。已知 9.6.43 在上述镜像上无法通过
 cargo test --locked --release --lib live_android_music -- --ignored --nocapture
 # 关闭预启动设备后，单独验证插件冷启动及退出

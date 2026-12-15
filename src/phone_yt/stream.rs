@@ -49,10 +49,12 @@ impl Capture {
         self.received.store(false, Ordering::Release);
         let seen = self.received.clone();
         let latest = self.latest.clone();
-        let line = format!(
-            "exec screenrecord --time-limit 175 --output-format=raw-frames --size {w}x{h} -"
-        );
-        let Ok(mut child) = adb_command(root).args(["shell", "-T", &line]).spawn() else {
+        latest.lock().unwrap_or_else(|e| e.into_inner()).0 = None;
+        let line =
+            format!("exec screenrecord --time-limit 175 --output-format=frames --size {w}x{h} -");
+        // On Windows adb shell -T can still expand LF bytes to CRLF in binary
+        // pixels. exec-out keeps the pipe binary. Never strip CRs from RGB data.
+        let Ok(mut child) = adb_command(root).args(["exec-out", &line]).spawn() else {
             self.failed = true;
             return;
         };
@@ -67,11 +69,11 @@ impl Capture {
             .spawn(move || {
                 let mut raw = vec![0u8; (w * h * 3) as usize];
                 let mut spare = Vec::new();
-                while pipe.read_exact(&mut raw).is_ok() {
+                while read_frame(&mut pipe, w, h, &mut raw).is_ok() {
                     spare.resize((w * h * 4) as usize, 0);
                     unpack(&raw, &mut spare);
                     if !seen.swap(true, Ordering::AcqRel) {
-                        phone::diag_log(&format!("Android live RGB stream connected {w}x{h}"));
+                        phone::diag_log(&format!("Android framed RGB stream connected {w}x{h}"));
                     }
                     let mut lock = latest.lock().unwrap_or_else(|e| e.into_inner());
                     let old = lock.0.replace(Frame {
@@ -118,6 +120,27 @@ impl Capture {
         true
     }
 }
+// Android 11 screenrecord --output-format=frames prepends five little-endian
+// words. The size excludes its own four bytes, but includes the other four words.
+// Reject a bad header before touching the payload. Returning ends this reader
+// so poll() falls back to screencap instead of publishing misaligned pixels.
+fn read_frame(input: &mut impl Read, w: u32, h: u32, rgb: &mut [u8]) -> std::io::Result<()> {
+    let mut header = [0; 20];
+    input.read_exact(&mut header)?;
+    let expected = [rgb.len() as u32 + 16, w, h, w * 3, 3];
+    if !header
+        .chunks_exact(4)
+        .zip(expected)
+        .all(|(actual, word)| actual == word.to_le_bytes())
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Unexpected Android RGB frame header",
+        ));
+    }
+    input.read_exact(rgb)
+}
+
 fn unpack(rgb: &[u8], bgra: &mut [u8]) {
     for (input, output) in rgb.chunks_exact(3).zip(bgra.chunks_exact_mut(4)) {
         output.copy_from_slice(&[input[2], input[1], input[0], 255]);
@@ -126,6 +149,42 @@ fn unpack(rgb: &[u8], bgra: &mut [u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preserves_binary_line_endings_and_frame_boundaries() {
+        let mut packet = vec![];
+        for n in [22u32, 2, 1, 6, 3] {
+            packet.extend(n.to_le_bytes());
+        }
+        let pixels = [10, 13, 10, 0, 255, 26];
+        packet.extend(pixels);
+        let mut data = packet.repeat(100);
+        data.extend(&packet[..25]);
+        let mut reader = std::io::BufReader::with_capacity(7, data.as_slice());
+        let mut rgb = [0; 6];
+        for _ in 0..100 {
+            read_frame(&mut reader, 2, 1, &mut rgb).unwrap();
+            assert_eq!(rgb, pixels);
+        }
+        assert_eq!(
+            read_frame(&mut reader, 2, 1, &mut rgb).unwrap_err().kind(),
+            std::io::ErrorKind::UnexpectedEof
+        );
+        for i in [0, 4, 8, 12, 16] {
+            let mut bad = packet.clone();
+            bad[i] ^= 1;
+            assert_eq!(
+                read_frame(&mut &bad[..], 2, 1, &mut rgb)
+                    .unwrap_err()
+                    .kind(),
+                std::io::ErrorKind::InvalidData
+            );
+        }
+        let mut shifted = packet.repeat(2);
+        shifted.insert(20, 13);
+        let mut input = &shifted[..];
+        read_frame(&mut input, 2, 1, &mut rgb).unwrap();
+        assert!(read_frame(&mut input, 2, 1, &mut rgb).is_err());
+    }
     #[test]
     fn rgb_to_bgra() {
         let mut pixels = [0; 8];

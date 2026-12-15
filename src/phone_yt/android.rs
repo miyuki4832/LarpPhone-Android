@@ -807,6 +807,93 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "compares live binary stream against the static LarpPhone11 launcher"]
+    fn live_android_rgb_alignment() {
+        let root = PathBuf::from(std::env::var_os("PHONE_SDK_TEST").expect("PHONE_SDK_TEST"));
+        assert!(ours(&root));
+        let _guard = DEVICE.lock().unwrap_or_else(|e| e.into_inner());
+        let home = || adb(&root, &["shell", "input", "keyevent", "3"], 6).unwrap();
+        let reference = || {
+            adb(&root, &["exec-out", "screencap"], 6)
+                .and_then(parse_frame)
+                .unwrap()
+        };
+        home();
+        thread::sleep(Duration::from_millis(1200));
+        let (tx, rx) = mpsc::sync_channel(1);
+        let mut capture = stream::Capture::start(&root, 432);
+        let mut wait = |timeout: Duration| {
+            let deadline = Instant::now() + timeout;
+            while Instant::now() < deadline {
+                assert!(
+                    capture.poll(&root, &tx),
+                    "Binary display failed or fell back"
+                );
+                if let Ok(frame) = rx.try_recv() {
+                    return Some(frame);
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            None
+        };
+        let compare = |frame: &Frame| {
+            let reference = reference();
+            assert_eq!((frame.w, frame.h), (432, 768));
+            assert_eq!(frame.pixels.len(), reference.pixels.len());
+            // Ignore only the status bar for assertions: its clock can tick between reads.
+            let changed = frame
+                .pixels
+                .chunks_exact(4)
+                .zip(reference.pixels.chunks_exact(4))
+                .enumerate()
+                .filter(|(_, (a, b))| a != b)
+                .map(|(i, _)| i)
+                .collect::<Vec<_>>();
+            let body = changed.iter().filter(|&&i| i >= 432 * 32).count();
+            eprintln!(
+                "RGB comparison: {} differing pixels out of {}, {} below the status bar",
+                changed.len(),
+                432 * 768,
+                body
+            );
+            assert!(body < 432 * 768 / 1000, "Launcher shifted or recolored");
+        };
+        let frame = wait(Duration::from_secs(5)).expect("first frame");
+        compare(&frame);
+        // Optional local-only fixture for the matching D3D12 readback test.
+        if let Some(dir) = std::env::var_os("PHONE_TEST_PIXELS_DIR") {
+            std::fs::write(PathBuf::from(dir).join("launcher.bgra"), &frame.pixels).unwrap();
+        }
+        for _ in 0..2 {
+            adb(
+                &root,
+                &["shell", "input", "swipe", "216", "565", "216", "130", "500"],
+                5,
+            )
+            .unwrap();
+            let mut motion = 0;
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_millis(1400) {
+                if wait(Duration::from_millis(40)).is_some() {
+                    motion += 1;
+                }
+            }
+            home();
+            let start = Instant::now();
+            let mut last = None;
+            while start.elapsed() < Duration::from_millis(2000) {
+                if let Some(frame) = wait(Duration::from_millis(50)) {
+                    last = Some(frame);
+                    motion += 1;
+                }
+            }
+            eprintln!("Frames sampled in transition: {motion}");
+            assert!(motion >= 3);
+            compare(&last.expect("frame after returning home"));
+        }
+    }
+
+    #[test]
     fn settings_only_accept_supported_values() {
         assert_eq!(
             Settings::read("memory_mb=8\nstream_width=4294967295"),
