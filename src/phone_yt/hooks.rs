@@ -169,13 +169,15 @@ struct AppTile {
     node: u32,
 }
 
-const TILES: [AppTile; 3] = [
+const TILES: [AppTile; 4] = [
     AppTile { app: PhoneApp::Bing, label: c"Bing", id: APP_BING_ID,
         label_id: BING_LABEL_HASH, texture: BING_TILED_TEX_ID, node: BING_TILE_NODE_NAME },
     AppTile { app: PhoneApp::Music, label: c"网易云音乐", id: joaat_lower(b"APP_LP_CLOUD_MUSIC"),
         label_id: joaat_lower(b"CT_LP_CLOUD_MUSIC"), texture: 0x4C50_4D55_5349_4302, node: joaat_lower(b"app_tile_lp_cloud_music") },
     AppTile { app: PhoneApp::Nhk, label: c"NHK 新闻", id: joaat_lower(b"APP_LP_NHK_NEWS"),
         label_id: joaat_lower(b"CT_LP_NHK_NEWS"), texture: 0x4C50_4E48_4B54_5803, node: joaat_lower(b"app_tile_lp_nhk_news") },
+    AppTile { app: PhoneApp::Android, label: c"Android 11", id: joaat_lower(b"APP_LP_ANDROID"),
+        label_id: joaat_lower(b"CT_LP_ANDROID"), texture: 0x4C50_4452_4F49_4404, node: joaat_lower(b"app_tile_lp_android") },
 ];
 
 fn focused_tile() -> Option<&'static AppTile> {
@@ -1850,6 +1852,7 @@ fn get_or_create_custom_icon_texture(fns: &TitleFns, tiled_id: u64) -> *mut c_vo
         PhoneApp::Bing => (Box::leak(icon::generate_bing_icon_rgba8()), "Bing custom"),
         PhoneApp::Music => (crate::phone_screen::MUSIC_MARK, "NetEase Music"),
         PhoneApp::Nhk => (crate::phone_screen::NHK_MARK, "NHK News"),
+        PhoneApp::Android => (crate::phone_screen::ANDROID_MARK, "Android 11"),
         PhoneApp::None => return std::ptr::null_mut(),
     };
     let tex = create_rgba_texture(fns, pixels, icon::ICON_SIZE, label);
@@ -1987,10 +1990,10 @@ mod phone_list_tests {
     use super::*;
 
     #[test]
-    fn original_items_and_three_independent_app_slots() {
+    fn original_items_and_four_independent_app_slots() {
         for stock in [10u32,11,14] {
             assert_eq!(slot_for(stock,stock-1),None);
-            assert_eq!(slot_for(stock,stock+3),None);
+            assert_eq!(slot_for(stock,stock+4),None);
             for (i,tile) in TILES.iter().enumerate() {
                 assert_eq!(slot_for(stock,stock+i as u32),Some(i));
                 assert_eq!(PhoneApp::from_u8(tile.app as u8),tile.app);

@@ -29,6 +29,7 @@ static PHONE_OPEN: AtomicBool = AtomicBool::new(false);
 static PHONE_SEEN_OPEN: AtomicBool = AtomicBool::new(false);
 
 pub(crate) const MUSIC_MARK: &[u8; 256*256*4] = include_bytes!("../icons/music.rgba");
+pub(crate) const ANDROID_MARK: &[u8; 256*256*4] = include_bytes!("../icons/android.rgba");
 pub(crate) const NHK_MARK: &[u8; 256*256*4] = include_bytes!("../icons/nhk.rgba");
 
 /// Which custom web app is currently active on the 3D phone screen.
@@ -39,6 +40,7 @@ pub enum PhoneApp {
     Bing = 1,
     Music = 2,
     Nhk = 3,
+    Android = 4,
 }
 
 impl PhoneApp {
@@ -47,6 +49,7 @@ impl PhoneApp {
             1 => Self::Bing,
             2 => Self::Music,
             3 => Self::Nhk,
+            4 => Self::Android,
             _ => Self::None,
         }
     }
@@ -358,7 +361,7 @@ pub fn submit_frame(width: u32, height: u32, bgra: &[u8]) {
     guard.bgra.extend_from_slice(&bgra[..(width as usize) * (height as usize) * 4]);
     guard.generation = generation;
     if generation == 1 || generation == 30 {
-        diag_log(&format!("WebView2 submitted frame #{generation} ({width}x{height})"));
+        diag_log(&format!("Phone submitted frame #{generation} ({width}x{height})"));
     }
 }
 
@@ -634,6 +637,7 @@ fn sample_splash_bgra(
     if let Some(icon) = match active_app() {
         PhoneApp::Music => Some(MUSIC_MARK),
         PhoneApp::Nhk => Some(NHK_MARK),
+        PhoneApp::Android => Some(ANDROID_MARK),
         _ => None,
     } {
         base_col = bg;

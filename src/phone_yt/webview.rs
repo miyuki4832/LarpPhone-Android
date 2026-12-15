@@ -48,7 +48,7 @@ fn home_url(app: PhoneApp) -> Option<&'static str> {
         PhoneApp::Bing => Some(BING_URL),
         PhoneApp::Music => Some(MUSIC_URL),
         PhoneApp::Nhk => Some(NHK_URL),
-        PhoneApp::None => None,
+        PhoneApp::None | PhoneApp::Android => None,
     }
 }
 const MOBILE_USER_AGENT: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36";
@@ -1494,7 +1494,7 @@ fn run_thread() {
     let mut view: Option<WebViewHandle> = None;
     let mut loaded = PhoneApp::None;
     let mut android: Option<super::android::Session> = None;
-    let mut tried_android = false;
+    let mut android_app = PhoneApp::None;
     let mut was_open = false;
     let mut left_held = false;
     let mut f7_was_down = false;
@@ -1554,13 +1554,16 @@ fn run_thread() {
 
         let app = phone_screen::active_app();
         let open = app != PhoneApp::None;
-        if app != PhoneApp::Music {
+        if app != android_app {
             android.take();
-            tried_android = false;
-        } else {
-            if !tried_android {
-                tried_android = true;
-                android = super::android::Session::start();
+            android_app = PhoneApp::None;
+        }
+        if matches!(app, PhoneApp::Music | PhoneApp::Android) {
+            if android_app != app {
+                android_app = app;
+                left_held = false;
+                let _ = phone_screen::take_inputs();
+                android = super::android::Session::start(app == PhoneApp::Android);
                 if android.is_some() {
                     drop(view.take());
                     was_open = false;
@@ -1574,7 +1577,12 @@ fn run_thread() {
                     continue;
                 }
                 android = None;
-                phone_screen::diag_log("Android unavailable, opening Music web fallback");
+                phone_screen::diag_log("Android connection ended");
+            }
+            if app == PhoneApp::Android {
+                phone_screen::diag_log("Android desktop unavailable. Check phone-android.txt and emulator.log");
+                if phone_screen::active_app() == app { phone_screen::open_app(PhoneApp::None); }
+                continue;
             }
         }
         if open && loaded != app {

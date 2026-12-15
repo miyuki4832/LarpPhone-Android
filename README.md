@@ -1,16 +1,19 @@
 # LarpPhone Android
 
-在 LarpCity 游戏手机的原始桌面添加 Bing、网易云音乐和 NHK 新闻。网易云支持 Android 11 后端。手机模型、图标列表和选择操作沿用游戏 UI，APK 运行在本机的无窗口 Android Emulator 进程中。实验版，限 Windows x64 单机环境。
+把本地 Android 11 的画面和触控接到 LarpCity 的原版游戏手机里。手机模型、桌面和图标选择沿用游戏界面，Android 和 APK 在电脑上的无窗口模拟器进程里运行。实验版，适用于 Windows x64 单机环境。
 
-| 手机应用 | 运行方式 |
+| 手机图标 | 功能 |
 | --- | --- |
-| Bing | 移动版 WebView2，支持中文输入 |
-| 网易云音乐 | 配置成功后启动专用 AVD，通过 ADB 传输画面和触控。未配置时打开官方移动网页 |
-| NHK 新闻 | 官方日文 NEWS WEB，首次使用可能需要在站内确认 NHK ONE 条款 |
+| Bing | WebView2 移动网页，支持中文输入 |
+| 网易云音乐 | 默认打开网易云官方移动网页。原生 APK 模式需要另行开启 |
+| NHK 新闻 | 官方日文 NEWS WEB，首次使用可能出现 NHK ONE 确认页 |
+| Android 11 | 专用虚拟设备的完整桌面。向上拖动打开应用列表，点击图标运行已安装的 APK |
 
-## 构建与安装
+**兼容性** 测试设备使用 Google APIs Android 11 x86_64 r16，支持 ARM 转译。桌面、打开应用列表、点击系统时钟、返回桌面都通过了实机模拟器测试。网易云音乐 9.6.43 官方 32 位和 64 位 APK 可以安装，启动时均在 MyJni.load 报 UnsatisfiedLinkError 并退出。请优先用网页入口。网页的播放权限、登录和地区限制由服务提供方决定。
 
-安装 Rust 2024 工具链、MSVC C++ 构建工具、Windows SDK 和 Edge WebView2。使用自己的游戏文件和兼容的 LarpCity。上游针对游戏 1.0.2.1 开发，其他版本的游戏 UI 可能不兼容。退出游戏，备份现有手机插件，再执行以下命令。示例路径需换成本机目录。
+## 安装手机插件
+
+准备兼容的 LarpCity 和 Edge WebView2。上游针对游戏 1.0.2.1 开发，其他版本的 UI 可能不兼容。构建需要支持 Rust 2024 的工具链、MSVC C++ 构建工具和 Windows SDK。已取得编译版时跳过构建，退出游戏，备份原插件，将 larp_phone_web.dll 放入 Larp 的 mods 子目录。不要同时加载其他版本的手机 DLL。
 
 ~~~powershell
 cargo build --release --locked
@@ -18,44 +21,54 @@ $larp = 'D:\Games\Larp'
 Copy-Item -LiteralPath '.\target\release\larp_phone_web.dll' -Destination "$larp\mods\larp_phone_web.dll"
 ~~~
 
-在启动游戏的环境中设定 LARP_PHONE_WEB=1、LARP_PHONE_WEB_KEY=F1，手柄可启用 LARP_TRAINER=1。若启动器会清空环境变量，在清空之后设置。不要同时加载其他版本的手机 DLL。手机打开后选择图标，Esc 退出应用，Ctrl+B 返回。应用打开期间键鼠由手机接管。F1 可呼出 Bing 或退出当前手机应用，实际按键以启动设置为准。
+在启动游戏的环境中设置 LARP_PHONE_WEB=1 和 LARP_PHONE_WEB_KEY=F1，手柄可启用 LARP_TRAINER=1。若启动器清空环境变量，在清空之后设置。F1 快捷键仍用于 Bing 及退出当前应用。打开原版手机，从桌面选择其他图标。Esc 关闭应用，Ctrl+B 返回。应用打开期间键鼠由手机接管。
 
-## 可选的 Android 11 模式
+## 配置 Android 11
 
-1. 从 [Android SDK 官方网站](https://developer.android.com/studio) 获取 SDK，在专用目录安装 Platform Tools、Android Emulator 和 Android 11 Google APIs x86_64 镜像。使用 SDK Manager 检查相应许可。普通 AOSP x86_64 镜像缺少本项目所需的 ARM 转译。推荐预留 12 GB 以上空间。
-2. 取得[网易云音乐官方 APK](https://music.163.com/download)。保留自己的本地副本。脚本只为 com.netease.cloudmusic 设置手机入口。
-3. 在 PowerShell 7 运行以下示例。首次启动会创建独立的 LarpPhone11 虚拟设备，仅针对 emulator-5576 操作。该端口须空闲。只使用可信任的 SDK 目录和 APK。脚本会在 Larp 目录写入仅包含本机 SDK 路径的 phone-android.txt。
+1. 从 [Android 开发者网站](https://developer.android.com/studio) 获取 Android SDK，在专用目录安装 Platform Tools、Android Emulator 和 Android 11 Google APIs x86_64 系统镜像。通过 SDK Manager 查看并处理许可。建议预留 20 GB，实际空间随应用数量增长。脚本使用已有硬件加速能力，不会更改 Windows 功能。
+2. 将以下路径替换为本机路径。在 PowerShell 中运行脚本，创建专用设备 LarpPhone11 并将 SDK 路径写入 Larp\\phone-android.txt。ADB 使用专用端口 5041，模拟器使用 5576 和 5577。请确保它们可用。仅使用可信任的 SDK 目录和 APK。
 
 ~~~powershell
 sdkmanager --sdk_root=D:\PhoneSdk "emulator" "platform-tools" "system-images;android-30;google_apis;x86_64"
-.\scripts\Setup-Android.ps1 -SdkRoot D:\PhoneSdk -LarpRoot D:\Games\Larp -Apk D:\Downloads\cloudmusic.apk
+.\scripts\Setup-Android.ps1 -SdkRoot D:\PhoneSdk -LarpRoot D:\Games\Larp
+# 可选。安装或更新一个本地 APK
+.\scripts\Setup-Android.ps1 -SdkRoot D:\PhoneSdk -LarpRoot D:\Games\Larp -Apk D:\Downloads\example.apk
 ~~~
 
-4. 打开手机中的网易云图标。触控支持单击、拖动和滚轮，右键返回。PC 直接输入支持英文字母和数字，其他文字可使用安卓输入法。画面采用 ADB 截帧传输，声音由模拟器在电脑上播放。启动慢或帧率低时可提前启动专用设备。脚本启动的模拟器可用下面的命令关闭，先确认 AVD 名称为 LarpPhone11。
+3. 打开手机的 **Android 11**。左键点按，按住并拖动后松开模拟滑动，滚轮上下滚动，右键返回，Home 回安卓桌面。可直接输入英文字母和数字，其他文字请用安卓输入法。画面通过 ADB 截帧传输，帧率较低，适合轻量应用。音频由模拟器在电脑上播放。
+4. 冷启动可能需要几十秒。插件启动的设备会在关闭安卓界面后退出。通过脚本提前启动的设备会留在后台，可加快再次打开的速度。仅预启动时在脚本后添加 -StartOnly。关闭预启动设备前先保存应用内容。下面的命令会检查设备名称。
 
 ~~~powershell
-D:\PhoneSdk\platform-tools\adb.exe -s emulator-5576 emu avd name
-D:\PhoneSdk\platform-tools\adb.exe -s emulator-5576 emu kill
+$adb = 'D:\PhoneSdk\platform-tools\adb.exe'
+$name = [string](& $adb -P 5041 -s emulator-5576 emu avd name | Select-Object -First 1)
+if ($name.Trim() -eq 'LarpPhone11') { & $adb -P 5041 -s emulator-5576 emu kill }
 ~~~
 
-模拟器未启动、APK 缺失或画面传输连续失败时可回退到网页版。跨区访问、登录、歌曲授权、音频播放及第三方应用兼容性取决于服务提供方。应用首次运行的隐私条款由使用者自行决定。不要在测试镜像里放置敏感个人资料。日志位于 Larp\logs\larp-phone-web.log。查找 Android framebuffer connected 可确认画面连接。
+## 兼容性和排查
 
-禁用安卓模式时把 phone-android.txt 移出 Larp 根目录。完整回滚时退出游戏，恢复备份的 DLL 及之前的启动设置。虚拟机文件独立保存在专用 SDK 目录。
+- **网易云音乐原生模式** 仅用于兼容性测试。安装[官方 APK](https://music.163.com/download) 后，运行配置脚本时加 -UseNativeMusic，要求已安装 com.netease.cloudmusic。若进程退出或桥接失败，网易云图标会回到网页。再次运行普通配置命令可恢复网页默认值。直接在安卓桌面启动 APK 时，崩溃后由安卓系统处理。
+- **点 Android 11 后退出** 检查 Larp\\phone-android.txt、SDK 里的 emulator.log 或 setup.log 和 setup.err。Larp\\logs\\larp-phone-web.log 中的 Android framebuffer connected 表示插件收到了画面。未配置 Android 时三个网页入口仍可独立使用。
+- **隐私** 应用首次运行的条款由使用者自行确认。请不要在测试镜像里保存敏感信息，也不要把 SDK 目录、镜像、配置和日志上传到仓库。
+- **回滚** 退出游戏，移出 phone-android.txt 和可选的 phone-music-android.enabled，恢复备份的 DLL 及之前的启动设置。虚拟机文件独立保存在 SDK 目录。
 
-## 测试
+## 开发测试
 
 ~~~powershell
 cargo test --locked --release --lib
-# 测试真实网页与本机 Larp 文件
+# 需要本机 Larp、网络和用脚本预启动的专用设备，默认英文桌面
 $env:LARP_EXE='D:\Games\Larp\bin\larp.exe'
-cargo test --locked --release --lib -- --include-ignored --skip live_android_music --test-threads=1
-# 需要已启动的专用模拟器和已安装的网易云
 $env:PHONE_SDK_TEST='D:\PhoneSdk'
+cargo test --locked --release --lib -- --include-ignored --skip live_android_music --test-threads=1
+# 单独诊断真实网易云 APK。已知 9.6.43 在上述镜像上无法通过
 cargo test --locked --release --lib live_android_music -- --ignored --nocapture
+# 关闭预启动设备后，单独验证插件冷启动及退出
+$env:PHONE_TEST_COLD_BOOT='1'
+cargo test --locked --release --lib live_android_home -- --ignored --nocapture
+Remove-Item Env:PHONE_TEST_COLD_BOOT
 ~~~
 
 ## 来源与许可
 
-基于 [21i0/larp-phone-bing v1.0.0](https://github.com/21i0/larp-phone-bing/releases/tag/v1.0.0)，此版本新增多应用入口、图标、NHK 加载提示、网易云及独立 Android 11 桥接和测试。上游源自 [aaddrruuss/larp-phone-mod](https://github.com/aaddrruuss/larp-phone-mod) 和 [ReVIctory](https://github.com/ReTerryDavis/ReVIctory)，感谢 zeex64、SovietBearz0r 及各项目贡献者。
+基于 [21i0/larp-phone-bing v1.0.0](https://github.com/21i0/larp-phone-bing/releases/tag/v1.0.0)。本项目新增多个手机入口、图标、NHK 加载提示、安卓桌面和兼容性测试。上游源自 [aaddrruuss/larp-phone-mod](https://github.com/aaddrruuss/larp-phone-mod) 和 [ReVIctory](https://github.com/ReTerryDavis/ReVIctory)，感谢 zeex64、SovietBearz0r 及各项目贡献者。
 
-按 [GNU GPL v3](LICENSE) 发布。本仓库只提供模组源代码和独立安装脚本。游戏、SDK、系统镜像、网易云 APK、商标及在线服务分别归其权利人所有。非官方项目。
+按 [GNU GPL v3](LICENSE) 发布，完整[模组源码](https://github.com/miyuki4832/LarpPhone-Android)可在本仓库获取。游戏、SDK、系统镜像、各 APK、商标及在线服务分别归其权利人所有，需自行获取。非官方项目。

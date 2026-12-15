@@ -3,20 +3,34 @@
 param(
     [Parameter(Mandatory)][string]$SdkRoot,
     [Parameter(Mandatory)][string]$LarpRoot,
-    [Parameter(Mandatory)][string]$Apk,
+    [string]$Apk,
+    [switch]$UseNativeMusic,
     [switch]$StartOnly
 )
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path -LiteralPath $SdkRoot).Path
 $larp=(Resolve-Path -LiteralPath $LarpRoot).Path
-$apkPath=(Resolve-Path -LiteralPath $Apk).Path
+if ($Apk) {
+    $apkPath=(Resolve-Path -LiteralPath $Apk).Path
+    if (!(Test-Path -LiteralPath $apkPath -PathType Leaf) -or [IO.Path]::GetExtension($apkPath) -ne '.apk') {throw 'Specify a single trusted APK file.'}
+}
+if ($StartOnly -and ($Apk -or $UseNativeMusic)) {throw 'Use -StartOnly on its own.'}
+$utf8=[Text.UTF8Encoding]::new($false)
 if (!(Test-Path -LiteralPath "$larp\bin\larp.exe")) {throw 'Select the Larp directory containing bin\larp.exe.'}
 $adb=Join-Path $root 'platform-tools\adb.exe'
 $emu=Join-Path $root 'emulator\emulator.exe'
 $prop=Join-Path $root 'system-images\android-30\google_apis\x86_64\build.prop'
 foreach ($required in $adb,$emu,$prop) {if (!(Test-Path -LiteralPath $required)){ throw "Missing SDK component $required" }}
 if (!(Select-String -LiteralPath $prop -Pattern '^ro\.product\.cpu\.abilist=.*armeabi-v7a')) { throw 'Need Android 11 Google APIs x86_64 with ARM support.' }
+$saved=@{}
+foreach ($key in 'ANDROID_HOME','ANDROID_ADB_SERVER_PORT','ADB_SERVER_SOCKET','ANDROID_SDK_ROOT','ANDROID_AVD_HOME','ANDROID_USER_HOME','TEMP','TMP','PATH') {
+    $saved[$key]=[Environment]::GetEnvironmentVariable($key)
+}
+try {
+$env:PATH="$root\platform-tools;$env:PATH"
 $env:ANDROID_HOME=$root
+$env:ANDROID_ADB_SERVER_PORT='5041'
+$env:ADB_SERVER_SOCKET='tcp:127.0.0.1:5041'
 $env:ANDROID_SDK_ROOT=$root
 $env:ANDROID_AVD_HOME="$root\avd"
 $env:ANDROID_USER_HOME="$root\device"
@@ -28,8 +42,8 @@ foreach($folder in 'avd','device','temp') {
 $avd="$root\avd\LarpPhone11.avd"
 if (!(Test-Path -LiteralPath "$root\avd\LarpPhone11.ini")) {
 $null=New-Item -ItemType Directory -Path $avd -Force
-@("avd.ini.encoding=UTF-8","path=$avd","target=android-30") | Set-Content -LiteralPath "$root\avd\LarpPhone11.ini" -Encoding UTF8
-@'
+[IO.File]::WriteAllLines("$root\avd\LarpPhone11.ini",[string[]]@("avd.ini.encoding=UTF-8","path=$avd","target=android-30"),$utf8)
+$config=@'
 AvdId=LarpPhone11
 avd.ini.displayname=LarpPhone11
 image.sysdir.1=system-images\android-30\google_apis\x86_64\
@@ -50,32 +64,52 @@ hw.camera.back=none
 hw.camera.front=none
 hw.sdCard=no
 hw.gps=no
-disk.dataPartition.size=2304M
+disk.dataPartition.size=6G
 skin.dynamic=yes
 skin.name=432x768
 skin.path=432x768
 fastboot.forceColdBoot=yes
-'@|Set-Content -LiteralPath "$avd\config.ini" -Encoding UTF8
+'@
+[IO.File]::WriteAllText("$avd\config.ini",$config,$utf8)
 }
 $serial='emulator-5576'
-& $adb start-server
+& $adb -P 5041 start-server
 if ($LASTEXITCODE -ne 0) {throw 'Cannot start ADB'}
-if (!(& $adb devices | Select-String -Pattern '^emulator-5576\s')) {
-    $options=@('-avd','LarpPhone11','-port','5576','-no-window','-no-snapshot','-no-boot-anim','-gpu','swiftshader_indirect','-accel','off','-cores','2','-memory','1536')
+$process=$null
+if (!(& $adb -P 5041 devices | Select-String -Pattern '^emulator-5576\s')) {
+    $options=@('-adb-path',('"'+$adb+'"'),'-avd','LarpPhone11','-port','5576','-no-window','-no-snapshot','-no-boot-anim','-gpu','swiftshader_indirect','-accel','auto','-cores','2','-memory','1536')
     $process=Start-Process -FilePath $emu -WorkingDirectory $root -WindowStyle Hidden -ArgumentList $options -PassThru -RedirectStandardOutput "$root\setup.log" -RedirectStandardError "$root\setup.err"
     Write-Output "Starting LarpPhone11, PID $($process.Id)"
 }
-if($StartOnly){return}
-$deadline=(Get-Date).AddMinutes(15)
+$deadline=(Get-Date).AddMinutes(6)
+$boot=''
 do {
-    Start-Sleep -Seconds 4
     if ($process -and $process.HasExited -and $process.ExitCode) {throw "Android Emulator exited. Check $root\setup.log and setup.err."}
-    $boot=(& $adb -s $serial shell getprop sys.boot_completed 2>$null)
-} until ($boot -eq '1' -or (Get-Date) -gt $deadline)
-if($boot -ne '1'){throw 'Emulator boot timed out'}
-if ((& $adb -s $serial emu avd name | Select-Object -First 1) -ne 'LarpPhone11') {throw 'Refusing a different emulator'}
-& $adb -s $serial shell getprop ro.product.cpu.abilist
-& $adb -s $serial install -r $apkPath
-if($LASTEXITCODE -ne 0 -or !(& $adb -s $serial shell pm path com.netease.cloudmusic | Select-String '^package:')) {throw 'Could not install NetEase Cloud Music'}
-[IO.File]::WriteAllText("$larp\phone-android.txt",$root,[Text.UTF8Encoding]::new($false))
-Write-Output 'Android support configured for NetEase Cloud Music. Restart the game to load the DLL.'
+    if (& $adb -P 5041 devices | Select-String -Pattern '^emulator-5576\s+device\s*$') {
+        $name=[string](& $adb -P 5041 -s $serial emu avd name | Select-Object -First 1)
+        if ($name.Trim() -ne 'LarpPhone11') {throw 'Refusing a different emulator'}
+        $boot=([string](& $adb -P 5041 -s $serial shell getprop sys.boot_completed)).Trim()
+        if ($boot -eq '1') {break}
+    }
+    Start-Sleep -Seconds 2
+} until ((Get-Date) -gt $deadline)
+if ($boot -ne '1') {throw 'Emulator boot timed out'}
+& $adb -P 5041 -s $serial shell getprop ro.product.cpu.abilist
+if ($StartOnly) {return}
+if ($Apk) {
+    & $adb -P 5041 -s $serial install -r $apkPath
+    if ($LASTEXITCODE -ne 0) {throw 'The APK could not be installed. Check ABI, signature and Android version.'}
+}
+$marker=Join-Path $larp 'phone-music-android.enabled'
+if ($UseNativeMusic) {
+    if (!(& $adb -P 5041 -s $serial shell pm path com.netease.cloudmusic | Select-String '^package:')) {throw 'Missing com.netease.cloudmusic'}
+    [IO.File]::WriteAllText($marker,'1',$utf8)
+    Write-Warning 'Native Music is experimental. Both official 9.6.43 ARM builds crash on the tested Android 11 image.'
+} elseif (Test-Path -LiteralPath $marker -PathType Leaf) {
+    Remove-Item -LiteralPath $marker
+}
+[IO.File]::WriteAllText("$larp\phone-android.txt",$root,$utf8)
+Write-Output 'Android desktop configured. Restart the game after installing the DLL.'
+} finally {
+    foreach ($key in $saved.Keys) { [Environment]::SetEnvironmentVariable($key,$saved[$key]) }
+}
