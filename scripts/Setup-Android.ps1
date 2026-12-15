@@ -4,6 +4,9 @@ param(
     [Parameter(Mandatory)][string]$SdkRoot,
     [Parameter(Mandatory)][string]$LarpRoot,
     [string]$Apk,
+    [ValidateSet(2048,2560,3072,4096)][int]$MemoryMB=2048,
+    [ValidateSet(288,360,432)][int]$StreamWidth=432,
+    [ValidateRange(6,64)][int]$StorageGB=16,
     [switch]$UseNativeMusic,
     [switch]$StartOnly
 )
@@ -16,6 +19,15 @@ if ($Apk) {
 }
 if ($StartOnly -and ($Apk -or $UseNativeMusic)) {throw 'Use -StartOnly on its own.'}
 $utf8=[Text.UTF8Encoding]::new($false)
+$mod=Join-Path $larp 'mods\LarpPhone-Android'
+$settings=Join-Path $mod 'phone.ini'
+$runtime=Join-Path $mod 'Runtime'
+if(Test-Path -LiteralPath $settings) {
+    foreach ($line in Get-Content -LiteralPath $settings) {
+        if (!$PSBoundParameters.ContainsKey('MemoryMB') -and $line -match '^memory_mb\s*=\s*(2048|2560|3072|4096)\s*$') {$MemoryMB=[int]$Matches[1]}
+        if (!$PSBoundParameters.ContainsKey('StreamWidth') -and $line -match '^stream_width\s*=\s*(288|360|432)\s*$') {$StreamWidth=[int]$Matches[1]}
+    }
+}
 if (!(Test-Path -LiteralPath "$larp\bin\larp.exe")) {throw 'Select the Larp directory containing bin\larp.exe.'}
 $adb=Join-Path $root 'platform-tools\adb.exe'
 $emu=Join-Path $root 'emulator\emulator.exe'
@@ -43,7 +55,7 @@ $avd="$root\avd\LarpPhone11.avd"
 if (!(Test-Path -LiteralPath "$root\avd\LarpPhone11.ini")) {
 $null=New-Item -ItemType Directory -Path $avd -Force
 [IO.File]::WriteAllLines("$root\avd\LarpPhone11.ini",[string[]]@("avd.ini.encoding=UTF-8","path=$avd","target=android-30"),$utf8)
-$config=@'
+$config=@"
 AvdId=LarpPhone11
 avd.ini.displayname=LarpPhone11
 image.sysdir.1=system-images\android-30\google_apis\x86_64\
@@ -55,7 +67,7 @@ hw.cpu.ncore=2
 hw.lcd.width=432
 hw.lcd.height=768
 hw.lcd.density=200
-hw.ramSize=1536
+hw.ramSize=$MemoryMB
 hw.gpu.enabled=yes
 hw.gpu.mode=swiftshader_indirect
 hw.keyboard=yes
@@ -64,20 +76,34 @@ hw.camera.back=none
 hw.camera.front=none
 hw.sdCard=no
 hw.gps=no
-disk.dataPartition.size=6G
+disk.dataPartition.size=$(1GB*$StorageGB)
 skin.dynamic=yes
 skin.name=432x768
 skin.path=432x768
 fastboot.forceColdBoot=yes
-'@
+"@
 [IO.File]::WriteAllText("$avd\config.ini",$config,$utf8)
+}
+if (!$StartOnly) {
+    [void][IO.Directory]::CreateDirectory($mod)
+    if (Test-Path -LiteralPath $runtime) {
+        $current=Get-Item -LiteralPath $runtime
+        if ($current.LinkType -ne "Junction" -or [string]$current.Target -ne $root) {
+            throw "Runtime already exists at $runtime and does not point to this SDK."
+        }
+    } else {
+        if ($root.StartsWith($mod+'\',[StringComparison]::OrdinalIgnoreCase) -or $larp.StartsWith($root+'\',[StringComparison]::OrdinalIgnoreCase)) {throw 'Use a separate SDK directory.'}
+        $null=New-Item -Path $runtime -ItemType Junction -Target $root
+    }
+    $lines=@("memory_mb=$MemoryMB","stream_width=$StreamWidth")
+    [IO.File]::WriteAllLines($settings,[string[]]$lines,$utf8)
 }
 $serial='emulator-5576'
 & $adb -P 5041 start-server
 if ($LASTEXITCODE -ne 0) {throw 'Cannot start ADB'}
 $process=$null
 if (!(& $adb -P 5041 devices | Select-String -Pattern '^emulator-5576\s')) {
-    $options=@('-adb-path',('"'+$adb+'"'),'-avd','LarpPhone11','-port','5576','-no-window','-no-snapshot','-no-boot-anim','-gpu','swiftshader_indirect','-accel','auto','-cores','2','-memory','1536')
+    $options=@('-adb-path',('"'+$adb+'"'),'-avd','LarpPhone11','-port','5576','-no-window','-no-snapshot','-no-boot-anim','-gpu','swiftshader_indirect','-accel','auto','-cores','2','-memory',([string]$MemoryMB))
     $process=Start-Process -FilePath $emu -WorkingDirectory $root -WindowStyle Hidden -ArgumentList $options -PassThru -RedirectStandardOutput "$root\setup.log" -RedirectStandardError "$root\setup.err"
     Write-Output "Starting LarpPhone11, PID $($process.Id)"
 }

@@ -10,3 +10,9 @@
 *.avd/
 phone-android.txt
 *.old
+
+# Machine-local Android runtime, configuration and virtual disks
+Runtime/
+phone.ini
+phone-music-android.enabled
+*.qcow2

@@ -1,7 +1,7 @@
 [package]
 name = "larp-phone-android"
 description = "LarpCity phone tiles for Bing, NetEase Cloud Music and NHK with optional Android 11"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "GPL-3.0-only"
 publish = false

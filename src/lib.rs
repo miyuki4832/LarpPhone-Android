@@ -27,6 +27,7 @@
 
 mod d3d;
 mod iat;
+mod controls;
 mod input;
 mod phone_screen;
 mod phone_yt;

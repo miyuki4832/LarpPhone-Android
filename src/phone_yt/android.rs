@@ -15,6 +15,54 @@ static DEVICE: Mutex<()> = Mutex::new(());
 const SERIAL: &str = "emulator-5576";
 const PACKAGE: &str = "com.netease.cloudmusic";
 const NO_WINDOW: u32 = 0x08000000;
+#[path = "stream.rs"]
+mod stream;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Settings {
+    memory: u32,
+    width: u32,
+}
+impl Settings {
+    fn read(text: &str) -> Self {
+        let mut cfg = Self {
+            memory: 2048,
+            width: 432,
+        };
+        for l in text.trim_start_matches('\u{feff}').lines() {
+            if let Some((key, value)) = l.split_once('=') {
+                match (key.trim(), value.trim().parse::<u32>()) {
+                    ("memory_mb", Ok(v @ (2048 | 2560 | 3072 | 4096))) => cfg.memory = v,
+                    ("stream_width", Ok(v @ (288 | 360 | 432))) => cfg.width = v,
+                    _ => {}
+                }
+            }
+        }
+        cfg
+    }
+    fn load(home: &Path) -> Self {
+        Self::read(
+            &std::fs::read_to_string(home.join("mods/LarpPhone-Android/phone.ini"))
+                .unwrap_or_default(),
+        )
+    }
+}
+fn sdk_path(home: &Path) -> Option<PathBuf> {
+    let embedded = home.join("mods/LarpPhone-Android/Runtime");
+    if embedded.join("avd/LarpPhone11.ini").is_file() {
+        // Use the physical path for emulator children and their disk images.
+        let p = std::fs::canonicalize(&embedded).ok()?;
+        if let Some(x) = p.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+            let plain = PathBuf::from(x);
+            if plain.is_absolute() {
+                return Some(plain);
+            }
+        }
+        return Some(p);
+    }
+    let config = std::fs::read_to_string(home.join("phone-android.txt")).ok()?;
+    Some(PathBuf::from(config.trim().trim_start_matches('\u{feff}')))
+}
 const MAX_FRAME: usize = 4 * 1280 * 1280 + 16;
 
 pub(super) struct Session {
@@ -22,6 +70,7 @@ pub(super) struct Session {
     active: Arc<AtomicBool>,
     ready: mpsc::Receiver<Frame>,
     first: bool,
+    last_scroll: Option<Instant>,
 }
 struct Frame {
     w: u32,
@@ -52,22 +101,23 @@ fn parse_frame(mut raw: Vec<u8>) -> Option<Frame> {
     }
     Some(Frame { w, h, pixels: raw })
 }
-fn adb(root: &Path, args: &[&str], limit: u64) -> Option<Vec<u8>> {
-    let mut child = Command::new(root.join("platform-tools/adb.exe"))
-        .current_dir(root.join("platform-tools"))
+fn adb_command(root: &Path) -> Command {
+    let mut cmd = Command::new(root.join("platform-tools/adb.exe"));
+    cmd.current_dir(root.join("platform-tools"))
         .env("ANDROID_ADB_SERVER_PORT", "5041")
         .env("ADB_SERVER_SOCKET", "tcp:127.0.0.1:5041")
         .env("ANDROID_USER_HOME", root.join("device"))
         .env("TEMP", root.join("temp"))
         .env("TMP", root.join("temp"))
         .args(["-P", "5041", "-s", SERIAL])
-        .args(args)
         .creation_flags(NO_WINDOW)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    cmd
+}
+fn adb(root: &Path, args: &[&str], limit: u64) -> Option<Vec<u8>> {
+    let mut child = adb_command(root).args(args).spawn().ok()?;
     let pipe = child.stdout.take()?;
     let reader = thread::spawn(move || {
         let mut buf = Vec::new();
@@ -95,7 +145,7 @@ fn ours(root: &Path) -> bool {
         String::from_utf8_lossy(&s).lines().next().map(str::trim) == Some("LarpPhone11")
     })
 }
-fn launch(root: &Path) -> Option<Child> {
+fn launch(root: &Path, memory: u32) -> Option<Child> {
     let log = std::fs::File::create(root.join("emulator.log")).ok()?;
     Command::new(root.join("emulator/emulator.exe"))
         .current_dir(root)
@@ -131,7 +181,7 @@ fn launch(root: &Path) -> Option<Child> {
             "-cores",
             "2",
             "-memory",
-            "1536",
+            &memory.to_string(),
         ])
         .stdin(Stdio::null())
         .stderr(log.try_clone().ok()?)
@@ -202,6 +252,9 @@ impl Touch {
             PhoneInput::Key { vk: 36, down: true } => Some("keyevent 3".into()),
             PhoneInput::Key { vk: 8, down: true } => Some("keyevent 67".into()),
             PhoneInput::Key { vk: 13, down: true } => Some("keyevent 66".into()),
+            PhoneInput::Key { vk: 37, down: true } => Some("keyevent 21".into()),
+            PhoneInput::Key { vk: 39, down: true } => Some("keyevent 22".into()),
+            PhoneInput::Char(' ') => Some("keyevent 62".into()),
             PhoneInput::PadPlayPause => Some("keyevent 85".into()),
             PhoneInput::Char(c) if c.is_ascii_alphanumeric() => Some(format!("text {c}")),
             _ => None,
@@ -214,6 +267,7 @@ fn run(
     rx: mpsc::Receiver<PhoneInput>,
     frames: mpsc::SyncSender<Frame>,
     desktop: bool,
+    cfg: Settings,
 ) {
     let _guard = DEVICE.lock().unwrap_or_else(|e| e.into_inner());
     if !active.load(Ordering::Acquire) {
@@ -230,7 +284,7 @@ fn run(
             .lines()
             .any(|s| s.split_ascii_whitespace().next() == Some(SERIAL));
         if !listed {
-            vm = launch(&root);
+            vm = launch(&root, cfg.memory);
             if vm.is_none() {
                 phone::diag_log("Could not start LarpPhone11");
                 return;
@@ -241,7 +295,8 @@ fn run(
     let start = Instant::now();
     let mut touch = Touch::default();
     let mut started = false;
-    let mut missed = 0;
+    let mut display = None;
+    let streaming = Arc::new(AtomicBool::new(true));
     let mut outside = 0u8;
     let mut last_check = Instant::now();
     while active.load(Ordering::Acquire) {
@@ -308,6 +363,37 @@ fn run(
             }
             started = true;
             let _ = rx.try_iter().count();
+            let sdk = root.clone();
+            let sink = frames.clone();
+            let live = streaming.clone();
+            display = thread::Builder::new()
+                .name("phone-frames".into())
+                .spawn(move || {
+                    let mut camera = stream::Capture::start(&sdk, cfg.width);
+                    let mut missed = 0;
+                    while live.load(Ordering::Acquire) {
+                        if camera.poll(&sdk, &sink) {
+                            thread::sleep(Duration::from_millis(8));
+                            continue;
+                        }
+                        if let Some(frame) =
+                            adb(&sdk, &["exec-out", "screencap"], 5).and_then(parse_frame)
+                        {
+                            missed = 0;
+                            let _ = sink.try_send(frame);
+                        } else {
+                            missed += 1;
+                            if missed >= 3 {
+                                break;
+                            }
+                        }
+                        thread::sleep(Duration::from_millis(36));
+                    }
+                })
+                .ok();
+            if display.is_none() {
+                break;
+            }
         }
         if last_check.elapsed() >= Duration::from_secs(3) {
             last_check = Instant::now();
@@ -325,31 +411,29 @@ fn run(
             }
             outside = 0;
         }
-        if let Some(frame) = adb(&root, &["exec-out", "screencap"], 8).and_then(parse_frame) {
-            let (w, h) = (frame.w, frame.h);
-            missed = 0;
-            if frames.try_send(frame).is_err() {
-                thread::sleep(Duration::from_millis(30))
-            }
-            for ev in rx.try_iter().take(12) {
-                if !active.load(Ordering::Acquire) {
-                    break;
-                }
-                if let Some(action) = touch.action(ev, w, h) {
-                    let mut args = vec!["shell", "input"];
-                    args.extend(action.split_ascii_whitespace());
-                    if adb(&root, &args, 6).is_none() {
-                        phone::diag_log("Android input command failed");
-                    }
-                }
-            }
-        } else {
-            missed += 1;
-            if missed >= 3 || !ours(&root) {
-                break;
+        if display.as_ref().is_some_and(|h| h.is_finished()) {
+            break;
+        }
+        let ev = match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(v) => v,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        if !active.load(Ordering::Acquire) {
+            break;
+        }
+        // Touch coordinates always refer to the physical AVD, even with scaled video.
+        if let Some(action) = touch.action(ev, 432, 768) {
+            let mut args = vec!["shell", "input"];
+            args.extend(action.split_ascii_whitespace());
+            if adb(&root, &args, 6).is_none() {
+                phone::diag_log("Android input command failed");
             }
         }
-        thread::sleep(Duration::from_millis(90));
+    }
+    streaming.store(false, Ordering::Release);
+    if let Some(t) = display {
+        let _ = t.join();
     }
     // Signal disconnection before cleanup so the WebView fallback can start immediately.
     drop(frames);
@@ -380,8 +464,8 @@ fn run(
 }
 impl Session {
     pub fn start(desktop: bool) -> Option<Self> {
-        let config = std::fs::read_to_string(crate::home().join("phone-android.txt")).ok()?;
-        let root = PathBuf::from(config.trim().trim_start_matches('\u{feff}'));
+        let root = sdk_path(&crate::home())?;
+        let cfg = Settings::load(&crate::home());
         if !desktop && !crate::home().join("phone-music-android.enabled").is_file() {
             return None;
         }
@@ -398,7 +482,7 @@ impl Session {
         let token = active.clone();
         thread::Builder::new()
             .name("phone-android".into())
-            .spawn(move || run(root, token, rx, frames, desktop))
+            .spawn(move || run(root, token, rx, frames, desktop, cfg))
             .ok()?;
         phone::diag_log(if desktop {
             "Android 11 home requested"
@@ -410,6 +494,7 @@ impl Session {
             active,
             ready,
             first: true,
+            last_scroll: None,
         })
     }
     pub fn pump(&mut self) -> bool {
@@ -425,9 +510,34 @@ impl Session {
             _ => {}
         }
         for ev in phone::take_inputs() {
-            if !self.first && !matches!(ev, PhoneInput::MouseMove { .. }) {
-                let _ = self.tx.try_send(ev);
+            if self.first {
+                continue;
             }
+            match ev {
+                // A held controller scroll axis may produce 100+ events a second.
+                PhoneInput::MouseWheel { delta_y: d } | PhoneInput::PadScroll(d) => {
+                    if d == 0
+                        || self
+                            .last_scroll
+                            .is_some_and(|t| t.elapsed() < Duration::from_millis(330))
+                    {
+                        continue;
+                    }
+                    self.last_scroll = Some(Instant::now());
+                }
+                PhoneInput::Key {
+                    vk: 8 | 13 | 36 | 37 | 39,
+                    down: true,
+                }
+                | PhoneInput::MouseButton { .. }
+                | PhoneInput::HistoryBack
+                | PhoneInput::PadBack
+                | PhoneInput::PadClick(_)
+                | PhoneInput::PadPlayPause
+                | PhoneInput::Char(_) => {}
+                _ => continue,
+            }
+            let _ = self.tx.try_send(ev);
         }
         true
     }
@@ -450,24 +560,29 @@ mod tests {
         let (_tx, rx) = mpsc::sync_channel(4);
         let (frames, ready) = mpsc::sync_channel(1);
         let dir = root.clone();
-        let worker = thread::spawn(move || run(dir, token, rx, frames, false));
+        let worker = thread::spawn(move || run(dir, token, rx, frames, false, Settings::read("")));
         let mut checked = false;
+        let mut last_valid = false;
         let mut consecutive = 0;
         for _ in 0..25 {
-            let f = ready
-                .recv_timeout(Duration::from_secs(40))
-                .expect("Android frame");
-            assert_eq!(f.pixels.len(), (f.w * f.h * 4) as usize);
+            match ready.recv_timeout(Duration::from_secs(2)) {
+                Ok(f) => {
+                    assert_eq!(f.pixels.len(), (f.w * f.h * 4) as usize);
+                    last_valid = f.pixels.chunks_exact(4).any(|p| p[0..3] != f.pixels[0..3]);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
             let top =
                 adb(&root, &["shell", "dumpsys", "activity", "activities"], 15).unwrap_or_default();
             let text = String::from_utf8_lossy(&top);
             if text
                 .lines()
                 .any(|l| l.contains("ResumedActivity") && l.contains(PACKAGE))
-                && f.pixels.chunks_exact(4).any(|p| p[0..3] != f.pixels[0..3])
+                && last_valid
             {
                 consecutive += 1;
-                eprintln!("NetEase foreground sample {consecutive}: {}x{}", f.w, f.h);
+                eprintln!("NetEase foreground sample {consecutive}");
                 if consecutive >= 6 {
                     checked = true;
                     break;
@@ -497,14 +612,31 @@ mod tests {
         let (frames, ready) = mpsc::sync_channel(1);
         let dir = root.clone();
         let token = active.clone();
-        let worker = thread::spawn(move || run(dir, token, rx, frames, true));
+        let cfg = if let Some(file) = std::env::var_os("LARP_EXE") {
+            let path = PathBuf::from(file);
+            let home = path.parent().unwrap().parent().unwrap();
+            if home.join("mods/LarpPhone-Android/phone.ini").is_file() {
+                let discovered = sdk_path(home).unwrap();
+                assert_eq!(
+                    std::fs::canonicalize(&discovered).unwrap(),
+                    std::fs::canonicalize(&root).unwrap()
+                );
+                Settings::load(home)
+            } else {
+                Settings::read("")
+            }
+        } else {
+            Settings::read("")
+        };
+        eprintln!("Live phone settings {:?}", cfg);
+        let worker = thread::spawn(move || run(dir, token, rx, frames, true, cfg));
         let next = || {
             ready
                 .recv_timeout(Duration::from_secs(if cold { 360 } else { 25 }))
                 .expect("Android frame")
         };
         let frame = next();
-        assert_eq!((frame.w, frame.h), (432, 768));
+        assert_eq!((frame.w, frame.h), (cfg.width, cfg.width * 16 / 9));
         let top = || {
             let b = adb(&root, &["shell", "dumpsys", "activity", "activities"], 10).unwrap();
             String::from_utf8_lossy(&b)
@@ -533,14 +665,36 @@ mod tests {
         for attempt in 1..=3 {
             gesture(0.5, 0.73, true);
             gesture(0.5, 0.13, false);
-            thread::sleep(Duration::from_secs(3));
+            let begin = Instant::now();
+            let mut count = 0;
+            let mut last = None;
+            let mut span = Duration::ZERO;
+            while begin.elapsed() < Duration::from_secs(2) {
+                if let Ok(f) = ready.recv_timeout(Duration::from_millis(35)) {
+                    assert_eq!(
+                        f.pixels.len(),
+                        (cfg.width * cfg.width * 16 / 9 * 4) as usize
+                    );
+                    if let Some(at) = last {
+                        span += Instant::now().duration_since(at);
+                    }
+                    last = Some(Instant::now());
+                    count += 1;
+                }
+            }
+            eprintln!(
+                "Drawer movement: {count} frames in {:.3}s",
+                span.as_secs_f32()
+            );
             let xml = adb(&root, &["exec-out", "uiautomator", "dump", "/dev/tty"], 15)
                 .unwrap_or_default();
             let layout = String::from_utf8_lossy(&xml);
-            if let Some(icon) = layout
-                .split("<node")
-                .find(|s| s.contains("text=\"Clock\"") && s.contains("nexuslauncher:id/icon"))
-            {
+            if let Some(icon) = layout.split("<node").find(|s| {
+                ["Clock", "时钟", "時鐘", "時計"]
+                    .iter()
+                    .any(|label| s.contains(&format!("text=\"{label}\"")))
+                    && s.contains("nexuslauncher:id/icon")
+            }) {
                 bounds = icon
                     .split("bounds=\"")
                     .nth(1)
@@ -570,8 +724,14 @@ mod tests {
         eprintln!("Swiped open app drawer, tapped Clock at {bounds}");
         thread::sleep(Duration::from_secs(3));
         assert!(top().contains("deskclock"), "Expected clock in foreground");
-        next();
-        let clock = next();
+        let mut clock = next();
+        let end = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < end {
+            let Ok(f) = ready.recv_timeout(Duration::from_millis(180)) else {
+                break;
+            };
+            clock = f;
+        }
         assert_ne!(frame.pixels, clock.pixels);
         tx.send(PhoneInput::HistoryBack).unwrap();
         thread::sleep(Duration::from_secs(3));
@@ -581,11 +741,88 @@ mod tests {
             clock.w, clock.h, after
         );
         assert!(after.contains("launcher"));
+        if std::env::var_os("PHONE_EDIT_TEST").is_some() {
+            // Test only on the dedicated AVD's local Settings search, not a web search.
+            let dump = || {
+                String::from_utf8(
+                    adb(&root, &["exec-out", "uiautomator", "dump", "/dev/tty"], 15).unwrap(),
+                )
+                .unwrap()
+            };
+            let ime = || {
+                String::from_utf8_lossy(
+                    &adb(&root, &["shell", "dumpsys", "input_method"], 5).unwrap(),
+                )
+                .contains("mInputShown=true")
+            };
+            adb(
+                &root,
+                &["shell", "am", "start", "-a", "android.settings.SETTINGS"],
+                10,
+            )
+            .unwrap();
+            thread::sleep(Duration::from_secs(1));
+            assert!(dump().contains("search_action_bar_title"));
+            for down in [true, false] {
+                gesture(0.34, 0.1, down);
+            }
+            thread::sleep(Duration::from_secs(1));
+            assert!(dump().contains("android:id/search_src_text"));
+            let button = |nx| {
+                for down in [true, false] {
+                    crate::controls::route(
+                        PhoneInput::MouseButton {
+                            nx,
+                            ny: 0.96,
+                            down,
+                            right: false,
+                        },
+                        |e| tx.send(e).unwrap(),
+                    );
+                }
+            };
+            for c in ['a', 'b', 'c'] {
+                tx.send(PhoneInput::Char(c)).unwrap();
+            }
+            tx.send(PhoneInput::Key { vk: 37, down: true }).unwrap();
+            thread::sleep(Duration::from_secs(2));
+            assert!(dump().contains("text=\"abc\""));
+            button(0.5);
+            thread::sleep(Duration::from_secs(1));
+            let deleted = dump().contains("text=\"ac\"");
+            let shown = ime();
+            button(0.83);
+            thread::sleep(Duration::from_secs(1));
+            let submitted = !ime();
+            eprintln!(
+                "Android Settings search: abc -> ac {deleted}, IME open {shown}, hidden after confirm {submitted}"
+            );
+            button(0.16);
+            thread::sleep(Duration::from_millis(750));
+            assert!(deleted && shown && submitted);
+        }
         active.store(false, Ordering::Release);
         worker.join().unwrap();
         assert_eq!(ours(&root), !cold, "Only the plugin-owned AVD should stop");
     }
 
+    #[test]
+    fn settings_only_accept_supported_values() {
+        assert_eq!(
+            Settings::read("memory_mb=8\nstream_width=4294967295"),
+            Settings {
+                memory: 2048,
+                width: 432
+            }
+        );
+        assert_eq!(
+            Settings::read("memory_mb=3072\nstream_width=288"),
+            Settings {
+                memory: 3072,
+                width: 288
+            }
+        );
+    }
     #[test]
     fn frames_are_bounded_and_color_correct() {
         for padding in [0, 4] {

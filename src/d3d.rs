@@ -743,8 +743,16 @@ mod tests {
                 println!("enhanced={use_enhanced}: pixel {:?}, corner {:?}", centre, at(2, 2));
                 // RGBA target: the frame's red, not the splash.
                 assert!(centre[0] > 200 && centre[1] < 60 && centre[2] < 60, "the phone screen does not show the frame");
+                let strip = crate::controls::height(h);
+                assert_eq!(at(1,strip-1), &[240,32,16,255]);
+                for x in [w/6,w/2,5*w/6] {
+                    let y=(strip+h)/2;
+                    let [b,g,r,a]=crate::controls::pixel(x,y-strip,w,h-strip,None);
+                    assert_eq!(at(x,y),&[r,g,b,a],"soft key readback");
+                }
                 readback.Unmap(0, None);
             }
+            phone_screen::open_app(phone_screen::PhoneApp::None);
         }
     }
 

@@ -889,6 +889,13 @@ mod tests {
         let mut keys = original_keys;
         keys[usize::from(VK_CONTROL)] = 0x80;
         let hwnd = std::ptr::null_mut();
+        for vk in [8usize,13] {
+            assert_eq!(unsafe { capture(hwnd, WM_KEYDOWN, vk, 0) }, Some(0));
+            assert_eq!(unsafe { capture(hwnd, WM_CHAR, vk, 0) }, Some(0));
+            assert_eq!(unsafe { capture(hwnd, WM_KEYUP, vk, 0) }, Some(0));
+            assert!(matches!(phone_screen::take_inputs().as_slice(),
+                [PhoneInput::Key{vk:a,down:true},PhoneInput::Key{vk:b,down:false}] if *a == vk as u16 && a==b));
+        }
         let b = usize::from(VK_B);
         unsafe {
             assert_ne!(SetKeyboardState(keys.as_ptr()), 0);

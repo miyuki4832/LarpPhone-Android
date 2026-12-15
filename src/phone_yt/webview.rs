@@ -1369,7 +1369,7 @@ fn dispatch_input(wv: &WebViewHandle, ev: PhoneInput, left_held: &mut bool) {
             PhoneInput::PadClick(down) => {
                 *left_held = down;
                 let (nx, ny, _) = phone_screen::cursor_norm();
-                let (x, y) = to_px(nx, ny);
+                let (x, y) = to_px(nx, crate::controls::content_y(ny));
                 let ty = if down { "mousePressed" } else { "mouseReleased" };
                 let buttons = if down { 1 } else { 0 };
                 let json = format!(
@@ -1379,7 +1379,7 @@ fn dispatch_input(wv: &WebViewHandle, ev: PhoneInput, left_held: &mut bool) {
             }
             PhoneInput::MouseWheel { delta_y } | PhoneInput::PadScroll(delta_y) => {
                 let (nx, ny, _) = phone_screen::cursor_norm();
-                let (x, y) = to_px(nx, ny);
+                let (x, y) = to_px(nx, crate::controls::content_y(ny));
                 // CDP deltaY > 0 scrolls down; Win32 wheel delta > 0 scrolls up.
                 let dy = -delta_y;
                 let json = format!(
@@ -1401,7 +1401,11 @@ fn dispatch_input(wv: &WebViewHandle, ev: PhoneInput, left_held: &mut bool) {
                     0x28 => "ArrowDown",
                     _ => "",
                 };
-                let json = if !key_name.is_empty() {
+                let json = if vk == 8 && down {
+                    r#"{"type":"rawKeyDown","key":"Backspace","code":"Backspace","windowsVirtualKeyCode":8,"commands":["DeleteBackward"]}"#.to_string()
+                } else if vk == 13 && down {
+                    r#"{"type":"keyDown","key":"Enter","code":"Enter","windowsVirtualKeyCode":13,"text":"\r","unmodifiedText":"\r"}"#.to_string()
+                } else if !key_name.is_empty() {
                     format!(
                         r#"{{"type":"{ty}","windowsVirtualKeyCode":{vk},"key":"{key_name}"}}"#
                     )
@@ -1742,6 +1746,23 @@ mod tests {
             pump_for(Duration::from_millis(250));
             assert_eq!(evaluate(&wv, r#"document.activeElement.value.endsWith('\u4e2d\u6587\u{1f642}')"#), "true");
 
+            // Exercise the same soft buttons as the phone. Keep submission local.
+            assert_eq!(evaluate(&wv, r#"(() => {
+                const f=document.createElement('form'), q=document.createElement('input');
+                window.__lpCount=0;window.__lpInput=q;f.onsubmit=e=>{e.preventDefault();window.__lpCount++;window.__lpSubmit=q.value;};
+                f.append(q);document.body.prepend(f);q.focus();q.value='abc';q.setSelectionRange(2,2);
+                return document.activeElement===q;
+            })()"#), "true");
+            for nx in [0.5,0.85] {
+                for down in [true,false] {
+                    crate::controls::route(PhoneInput::MouseButton{nx,ny:0.96,down,right:false},
+                        |e| dispatch_input(&wv,e,&mut left_held));
+                }
+                pump_for(Duration::from_millis(220));
+            }
+            eprintln!("Test form status {}",evaluate(&wv, "[document.activeElement===window.__lpInput,window.__lpInput.value==='ac',window.__lpInput.value.length,window.__lpCount]"));
+            assert_eq!(evaluate(&wv, "window.__lpInput.value==='ac'"), "true", "Backspace at cursor");
+            assert_eq!(evaluate(&wv, "window.__lpSubmit==='ac' && window.__lpCount===1"), "true", "Enter submits once");
             assert_eq!(evaluate(&wv, "history.pushState(null, '', '#phone-history-test'); location.hash === '#phone-history-test'"), "true");
             dispatch_input(&wv, PhoneInput::HistoryBack, &mut left_held);
             let deadline = Instant::now() + Duration::from_secs(3);

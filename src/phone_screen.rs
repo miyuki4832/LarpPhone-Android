@@ -261,6 +261,7 @@ pub fn open_app(app: PhoneApp) {
     }
     let prev = PhoneApp::from_u8(ACTIVE_APP.swap(app as u8, Ordering::AcqRel));
     if prev != app {
+        crate::controls::reset();
         crate::input::update_input_mode();
         let open = app != PhoneApp::None;
         tracing::info!(?prev, ?app, "phone-yt: custom phone app changed");
@@ -366,6 +367,10 @@ pub fn submit_frame(width: u32, height: u32, bgra: &[u8]) {
 }
 
 pub fn push_input(ev: PhoneInput) {
+    if active_app() == PhoneApp::None { enqueue(ev); }
+    else { crate::controls::route(ev, enqueue); }
+}
+fn enqueue(ev: PhoneInput) {
     let mut q = INPUT_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     if matches!(ev, PhoneInput::MouseMove { .. })
         && let Some(last @ PhoneInput::MouseMove { .. }) = q.last_mut()
@@ -712,7 +717,9 @@ fn fill_upload(
     let cy = (cursor.1 * h as f32) as i32;
     let show_cursor = cursor.2 && !show_splash;
     let scale = ((w.min(h) as f32) / 300.0).round().max(2.0) as i32;
-    let pointer = CURSOR_POINTER.load(Ordering::Relaxed);
+    let content_h = if show_splash { h } else { crate::controls::height(h) };
+    let hover = crate::controls::hover(cursor);
+    let pointer = hover.is_some() || CURSOR_POINTER.load(Ordering::Relaxed);
     let (top, bottom) = (cy, cy + 16 * scale);
 
     for y in 0..h {
@@ -722,7 +729,11 @@ fn fill_upload(
         let cursor_row = show_cursor && (top..bottom).contains(&(y as i32));
 
         for x in 0..w {
-            let mut bgra = sample_source_bgra(src, show_splash, spin_rad, x, y, w, h);
+            let mut bgra = if y < content_h {
+                sample_source_bgra(src, show_splash, spin_rad, x, y, w, content_h)
+            } else {
+                crate::controls::pixel(x, y - content_h, w, h - content_h, hover)
+            };
 
             if cursor_row && let Some(px) = cursor_pixel(pointer, x as i32 - cx, dy_c, scale) {
                 bgra = px;
